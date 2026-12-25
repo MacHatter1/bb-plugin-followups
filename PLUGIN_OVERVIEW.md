@@ -9,18 +9,17 @@ Suggest clickable follow-up prompts above the composer when a thread finishes.
   the suggestions. That set stays expanded across thread switches and plugin
   reloads until you collapse it; new suggestions start collapsed.
 - See what each run cost: a footer reads "Generated in 4.2s · 37,275 tokens"
-  for the suggestions, with a second line for the draft once you've picked
-  one. Open Details for a table of the token split (new input, cached,
+  for the suggestions and their drafts. Open Details for a table of the token split (new input, cached,
   output, and reasoning when there is any) and the model that did the work.
 - Each suggestion says why it was suggested: a short reason under the label
   ("The answer says the retry path is untested", "You offered to do this"),
   which also goes into the draft so it picks the right specifics.
 - Keyboard: the arrow keys move between tiles, 1–9 draft that tile, Esc
   returns to the composer.
-- Clicking a follow-up expands it into a full, ready-to-send draft in the
+- Clicking a follow-up immediately inserts its prepared message in the
   composer. Nothing ever sends on your behalf, and your own words are safe:
   the draft goes into an empty composer, or is added below what you've
-  already typed. Slow draft? Cancel it from the banner.
+  already typed.
 - If a full draft can't be written, you get the short follow-up and a note
   saying so, rather than a silent substitution.
 - Switch follow-ups on or off for any one thread with the button in its header
@@ -37,11 +36,10 @@ Suggest clickable follow-up prompts above the composer when a thread finishes.
 ## How it works
 
 When a visible thread goes idle, the server spawns a hidden worker thread on
-the follow-ups model, asks it for up to five short follow-up labels, and
+the follow-ups model, asks it for up to five labels, reasons and full drafts, and
 stores them in the thread's plugin metadata. The banner reads them over
-RPC and refreshes on a realtime signal. Clicking a label spawns another
-worker that writes the full first-person message with the conversation as
-context. Queued or dispatched messages and the thread going active again
+RPC and refreshes on a realtime signal. A label without a prepared draft
+can still be expanded by a worker when clicked. Queued or dispatched messages and the thread going active again
 wipe the stored follow-ups, so the banner disappears.
 
 Choose the model under Settings → Follow-ups model: BB's native
@@ -51,8 +49,8 @@ follow-ups use BB's primary default model.
 ## Cost and safety
 
 Nothing is ever sent for you, and a draft never overwrites what you typed.
-Each suggestion and each draft is a short run on your chosen model, so it
-spends tokens; at most four suggestion workers run at once, and the footer
+One run on your chosen model prepares a batch of suggestions and their drafts.
+At most four suggestion workers run at once, and the footer
 shows what each run cost. Workers are hidden threads, archived once their output
 is used or becomes stale (also at the provider when supported). The cleanup
 sweep deletes old workers, respecting the debug retention setting.

@@ -6,22 +6,22 @@ the detail behind it, kept for maintainers.
 
 ## Overview
 
-When a visible thread goes idle, the server drafts up to five follow-up
-labels with a hidden **worker** thread on the follow-ups model and stores them
-in the thread's plugin metadata; the banner reads them over RPC and refreshes on
-a realtime signal. Clicking a follow-up spawns a second worker that expands the
-label into a full first-person message, with the conversation as context, and
-puts it in the composer. The plugin never sends anything.
+When a visible thread goes idle, a hidden **worker** prepares up to five
+follow-ups with their full messages. The server saves the results in the
+thread's plugin metadata and signals the banner to fetch them over RPC.
+Clicking a follow-up inserts its prepared message directly into the composer.
+Label-only suggestions can still be expanded by a worker when clicked. The
+plugin never sends anything.
 
 ## The suggestions
 
 - **Prompts.** Two, chosen by the "Suggestion prompt" setting: `compact`, the
   default, asks for 2 or 3 follow-ups in fewer words to answer faster, and
-  `detailed` is the original longer rule set. Both ask for `{label, why}`
+  `detailed` is the longer rule set. Both ask for `{label, why, draft}`
   objects, to start from the answer's own offers, and to skip chores that fit any
   answer or that only the user can do. The reason is stored with each
-  suggestion, shown under its label, and passed to the draft prompt, which asks
-  for one to four sentences and forbids invented file names. Both prompts get
+  suggestion and shown under its label. The draft asks for the same action,
+  with its relevant constraints, in one to three short sentences. Both prompts get
   the user's last three messages as well as the assistant's answer (cut in the
   middle when long, so its closing offers survive).
 - **Reading the reply.** A model that returns bare strings still works, just
@@ -75,7 +75,7 @@ puts it in the composer. The plugin never sends anything.
   gets one, so a burst (an agent team finishing together) queues rather than
   starting a worker, and its tokens, for every thread at the same moment. A draft
   waiting its turn shows nothing; one whose thread moves on while it waits never
-  starts. The message draft for a clicked follow-up is never held up.
+  starts. If a suggestion has only a label, its on-demand draft skips this queue.
 - **Stopping stale work.** A draft is only worth finishing while its answer is
   current. When the thread goes active, a message is queued or dispatched, the
   banner is dismissed, follow-ups are turned off, or the thread goes away, the

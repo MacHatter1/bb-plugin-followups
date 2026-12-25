@@ -1,22 +1,25 @@
 // bb-plugin-followups — suggest what to do after a thread finishes.
 //
 // When a visible thread goes idle, the server asks a hidden worker thread to
-// draft up to N short follow-up prompts from the finished answer. The banner
+// prepare follow-up labels and full drafts from the finished answer. The banner
 // above the thread composer (app.tsx) shows them as clickable buttons.
-// Clicking one asks a worker to expand the label into a full, ready-to-send
-// composer draft — the plugin fills the composer, it never sends for you.
+// Clicking one puts the prepared draft in the composer without sending it.
 // Sending any message first clears the banner instead.
 
 import { randomUUID } from "node:crypto";
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 
-const suggestionSchema = z.object({
-  id: z.string(),
+const MAX_DRAFT_CHARS = 1_500;
+const suggestionContentSchema = z.object({
   label: z.string(),
   /** Why this follow-up was suggested; absent when the model gave none (or for older stored ones). */
   why: z.string().optional(),
+  /** Older suggestions and incomplete model output may have only a label. */
+  draft: z.string().trim().min(1).max(MAX_DRAFT_CHARS).optional().catch(undefined),
 });
+type SuggestionContent = z.infer<typeof suggestionContentSchema>;
+const suggestionSchema = suggestionContentSchema.extend({ id: z.string() });
 export type FollowupSuggestion = z.infer<typeof suggestionSchema>;
 
 /**
@@ -161,7 +164,7 @@ const WORKER_RECHECK_MS = 250;
  * Suggestion workers running at once. Every visible thread that finishes gets one,
  * so a burst (an agent team finishing together) would otherwise start a worker, and
  * its ~40k tokens, for each thread at the same moment. The rest wait their turn.
- * The message draft for a follow-up the user clicked is never held up by this.
+ * On-demand drafting for older suggestions is never held up by this.
  */
 const MAX_CONCURRENT_DRAFTS = 4;
 /** On a reload, how long to wait for the workers in flight to be stopped and released. */
@@ -186,9 +189,17 @@ const SUGGEST_REVIEW = [
   "For example, if A is fixed and its tests pass but B is unverified, suggest verifying B only. Do not request A's diff, rerun A's tests or claim A lacks coverage. Keep fewer suggestions when these checks remove candidates.",
 ].join("\n");
 
+const SUGGEST_DRAFT_RULE =
+  '- "draft": the full message the user could send for this label. Write one to three short sentences as the user, in their language, with no preamble. Preserve the selected action and any relevant constraints. Use only details explicitly supplied in the conversation. Add no tasks, assumptions, commands, file paths, or acceptance criteria.';
+const SUGGEST_EXAMPLE = JSON.stringify([{
+  label: "Check the oven temperature",
+  why: "The recipe gives no temperature",
+  draft: "Can you check what oven temperature this recipe should use?",
+}]);
+
 const SUGGEST_SYSTEM_DETAILED = [
   "You write the suggested replies shown under a coding assistant's answer: the next messages the user might send.",
-  "You are given what the user asked and the assistant's answer. Suggest up to 5 follow-ups, each with a label and a reason.",
+  "You are given what the user asked and the assistant's answer. Suggest up to 5 follow-ups, each with a label, a reason and a full draft.",
   "",
   "A good follow-up:",
   "- is something another agent in the original thread could do after the user sends the prompt (read or edit code, run commands, search, explain). You draft the prompt for that agent to act on; never carry it out yourself. Never suggest something only the user can do, like opening an app or checking their screen.",
@@ -198,13 +209,14 @@ const SUGGEST_SYSTEM_DETAILED = [
   "- starts from the answer's own offers and questions: if it ends with \"want me to…\", \"I can also…\", \"should I…\" or \"if you'd rather…\", those are the best suggestions. Put them first, phrased as the user's request.",
   "- differs in kind from the others (for example: the natural next step, a risk or edge case to test, an open question or alternative the answer raised, a cleanup). Never the same job reworded.",
   "",
-  "Each follow-up has two parts:",
+  "Each follow-up has three parts:",
   "- \"label\": the button text. An imperative request of 3 to 9 words, at most 60 characters, specific, with no quotes or trailing punctuation.",
   "- \"why\": one short sentence, at most 14 words, giving the reason it is worth doing. It must state a concrete fact from the answer or the conversation: a risk the answer mentioned, something it left untested, an offer it made, an error it hit. Never praise the suggestion or restate the label (\"This would improve quality\" is not a reason).",
-  "Write both in the language the user writes in.",
+  SUGGEST_DRAFT_RULE,
+  "Write all three in the language the user writes in.",
   "",
   "Reply with ONLY a JSON array of objects, best first. Format example, on an unrelated topic:",
-  "[{\"label\": \"Check the oven temperature\", \"why\": \"The recipe says bake until done, with no temperature\"}]",
+  SUGGEST_EXAMPLE,
   "Fewer, better suggestions beat padding. Reply [] only when there is no next action the receiving agent can take that is grounded in this answer. A short \"done\" that still leaves a named follow-on (commit the change, update a named file, cover a named case, take up an offer in the answer) is not complete — suggest those.",
 ].join("\n");
 
@@ -220,10 +232,11 @@ const SUGGEST_SYSTEM_DETAILED = [
 const SUGGEST_SYSTEM_COMPACT = [
   "Suggest 2 or 3 follow-ups the user might send next, based on the assistant's answer below.",
   "Reply with only a JSON array, no other text, in this shape (example on an unrelated topic):",
-  "[{\"label\": \"Check the oven temperature\", \"why\": \"The recipe says bake until done, with no temperature\"}]",
+  SUGGEST_EXAMPLE,
   "",
   "- label: an imperative request of 3 to 8 words, specific to this answer. Start from the answer's own offers and open questions (\"want me to…?\").",
   "- why: one sentence of at most 12 words naming a concrete fact from the answer that makes it worth doing. Never praise it or restate the label.",
+  SUGGEST_DRAFT_RULE,
   "- Only things another agent in the original thread could do after the user sends the prompt. You draft the prompt for that agent to act on; never carry it out yourself. Nothing that fits any answer (\"run the tests\", \"review the diff\"), nothing already done, nothing only the user can do.",
   COMPLETED_WORK_RULE,
   "- Make them different from each other, and use the user's language.",
@@ -406,12 +419,10 @@ function shortLabel(raw: string): string {
 const WHY_CHARS = 140;
 
 /**
- * Models answer the same prompt in different shapes: `[{"label", "why"}]` as
- * asked, `[{"label"}]`, or a bare `["…"]`. Accept all of them so changing the
- * model can't silently turn every answer into "no suggestions"; a bare string
- * (or a missing reason) just means no "why" is shown.
+ * Accept complete suggestion objects, label-only objects, or strings so a model
+ * that omits a draft or reason can still offer a useful follow-up.
  */
-function suggestionFrom(item: unknown): { label: string; why?: string } | null {
+function suggestionFrom(item: unknown): SuggestionContent | null {
   if (typeof item === "string") {
     // Some models write each suggestion as an object serialised into a string —
     // "{\"label\": …, \"why\": …}" — which would otherwise show up as a label of
@@ -428,7 +439,8 @@ function suggestionFrom(item: unknown): { label: string; why?: string } | null {
   const why = [record.why, record.reason, record.rationale].find(
     (value): value is string => typeof value === "string",
   );
-  return why === undefined ? { label: record.label } : { label: record.label, why };
+  const draft = typeof record.draft === "string" ? cleanDraft(record.draft) : "";
+  return { label: record.label, why, draft };
 }
 
 /** The object inside a string like `{"label": "…"}`, or null when it isn't a JSON object. */
@@ -613,12 +625,12 @@ function readArrayItems(text: string): { items: unknown[]; cutOff: boolean } | n
  * and the one it landed in is not.
  */
 export function parseSuggestionOutput(text: string): {
-  suggestions: { label: string; why?: string }[];
+  suggestions: SuggestionContent[];
   cutOff: boolean;
 } {
   const read = readArrayItems(text);
   if (read === null) return { suggestions: [], cutOff: false };
-  const parsed: { label: string; why?: string }[] = [];
+  const parsed: SuggestionContent[] = [];
   for (const item of read.items) {
     const found = suggestionFrom(item);
     if (found === null) continue;
@@ -627,12 +639,17 @@ export function parseSuggestionOutput(text: string): {
       continue;
     }
     const why = shortWhy(found.why, label);
-    parsed.push(why === undefined ? { label } : { label, why });
+    const draft = found.draft;
+    parsed.push({
+      label,
+      ...(why === undefined ? {} : { why }),
+      ...(draft && draft.length <= MAX_DRAFT_CHARS ? { draft } : {}),
+    });
   }
   return { suggestions: parsed.slice(0, MAX_SUGGESTIONS), cutOff: read.cutOff };
 }
 
-export function parseSuggestions(text: string): { label: string; why?: string }[] {
+export function parseSuggestions(text: string): SuggestionContent[] {
   return parseSuggestionOutput(text).suggestions;
 }
 
@@ -1633,7 +1650,7 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   /**
-   * Write the full message for a follow-up the user picked. If the thread moves
+   * Return the prepared draft or write one for a label-only follow-up. If the thread moves
    * on meanwhile (it goes active, a message is sent, the banner is dismissed or
    * turned off) the draft is no longer wanted: its worker is stopped at once and
    * this rejects, so a stale draft can never reach the composer.
@@ -1665,6 +1682,11 @@ export default async function plugin(bb: BbPluginApi) {
     const state = await readState(threadId);
     const picked = state.suggestions.find((item) => item.id === id);
     if (!picked || cancel.isStale()) throw gone();
+    if (picked.draft !== undefined) {
+      clock.lap("stored draft");
+      lastRuns.set(`draft:${threadId}`, clock.describe());
+      return { text: picked.draft, drafted: true, stats: null };
+    }
     const thread = await bb.sdk.threads.get({ threadId });
     const parent = { projectId: thread.projectId, environmentId: thread.environmentId };
     clock.lap("thread");
@@ -1904,7 +1926,7 @@ export default async function plugin(bb: BbPluginApi) {
       { name: "model-clear", summary: "Forget the saved model (use BB default)", usage: "bb followups model-clear [--json]" },
       { name: "cleanup", summary: "Delete leftover follow-up worker threads", usage: "bb followups cleanup [--dry-run] [--json]" },
       { name: "regenerate", summary: "Draft a thread's follow-ups again now, and show where the time went", usage: "bb followups regenerate <thread-id> [--json]" },
-      { name: "draft", summary: "Run the draft step for a suggestion, and show where the time went", usage: "bb followups draft <thread-id> <suggestion-id> [--json]" },
+      { name: "draft", summary: "Get the prepared draft or write one for a label-only suggestion", usage: "bb followups draft <thread-id> <suggestion-id> [--json]" },
     ],
     async run(argv) {
       const json = argv.includes("--json");
