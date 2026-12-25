@@ -7,8 +7,8 @@ description: Inspect or clear the Followups plugin's suggested follow-up prompts
 
 The Followups plugin drafts short follow-up prompts when a visible thread
 finishes, and shows them as clickable buttons in a banner above that thread's
-composer. Clicking one expands it into a full draft in the composer — the
-plugin fills the draft, it never sends. Sending any message clears the banner.
+composer. Clicking one inserts its prepared draft in the composer. The
+plugin never sends it. Sending any message clears the banner.
 
 Agents never need to write follow-ups by hand: the banner belongs to the user.
 These commands are for inspection and debugging only.
@@ -23,7 +23,7 @@ These commands are for inspection and debugging only.
 | `bb followups model` | Show which model drafts follow-ups (saved pick or BB default). |
 | `bb followups cleanup --dry-run` | List the leftover hidden worker threads the plugin would delete. Workers are deleted automatically; run it without `--dry-run` only when the user asks. |
 
-`bb followups regenerate` and `bb followups draft` each spawn a real model worker, so run them only when the user asks (for example to time the pipeline). `regenerate` only works on a thread that has finished, which includes having no child threads still running (a parent that is waiting on its children gets its follow-ups once they are done).
+`bb followups regenerate` starts a model worker. `bb followups draft <thread-id> <suggestion-id>` returns the prepared draft and starts a worker only if the suggestion has no draft. Run commands that may spawn workers only when the user asks (for example to time the pipeline). `regenerate` only works on a thread that has finished, including its child threads.
 
 The drafting model is the user's choice under Settings → Follow-ups model.
 Never change it on your own; point the user there if they ask.

@@ -2,8 +2,8 @@
 //
 // One composer banner, shown above a thread's message box: the follow-up
 // prompts the server drafted from the thread's last finished answer.
-// Clicking a follow-up asks the server to expand it into a full,
-// ready-to-send draft and puts it in the composer (never sends). The draft
+// Clicking a follow-up puts its prepared draft in the composer (never sends).
+// For label-only suggestions, the server can still write a draft on demand. The draft
 // never overwrites what the user has typed: it replaces an empty composer (or
 // a draft this banner wrote itself) and is appended below anything else.
 // Sending any message clears the banner — the server wipes the stored
@@ -23,7 +23,7 @@ import type {
   PluginSettingsSectionProps,
   PluginThreadHeaderActionProps,
 } from "@get-bb/plugin-sdk/app";
-import type { FollowupStats, ModelSelection, rpcContract } from "./server";
+import type { FollowupStats, FollowupSuggestion, ModelSelection, rpcContract } from "./server";
 import { Button } from "@/components/ui/button";
 import { Glyph, GLYPHS } from "@/components/glyph";
 import type { GlyphName } from "@/components/glyph";
@@ -77,7 +77,7 @@ function writeStatsOpen(open: boolean): void {
 
 type FollowupsState = {
   status: "empty" | "working" | "ready";
-  suggestions: { id: string; label: string; why?: string }[];
+  suggestions: FollowupSuggestion[];
   stats: FollowupStats | null;
 };
 
@@ -487,10 +487,14 @@ function ThreadFollowups({ threadId }: { threadId: string }) {
     abandonDraft(threadId);
   }
 
-  function pick(id: string) {
+  function pick({ id, draft }: FollowupSuggestion) {
     if (busy) return;
     const request = startDraft(threadId, id);
     setNotice(null);
+    if (draft !== undefined) {
+      finishDraft(threadId, request, { text: draft, drafted: true, stats: null });
+      return;
+    }
     // The result is recorded in the thread's memory, not this component: it may
     // have been rebuilt by the time the message arrives.
     rpc.call("followups_expand", { threadId, id }).then(
@@ -558,7 +562,7 @@ function ThreadFollowups({ threadId }: { threadId: string }) {
       const item = suggestions[Number(event.key) - 1];
       if (item) {
         event.preventDefault();
-        pick(item.id);
+        pick(item);
       }
     }
   }
@@ -627,7 +631,7 @@ function ThreadFollowups({ threadId }: { threadId: string }) {
                         ? "drafted"
                         : "idle"
                 }
-                onPick={() => pick(item.id)}
+                onPick={() => pick(item)}
                 rowRef={(row) => {
                   rowRefs.current[index] = row;
                 }}

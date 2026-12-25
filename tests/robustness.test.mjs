@@ -9,6 +9,28 @@ import { modelStubs, sleep, until } from "./helpers.mjs";
 
 const OUTPUT = '[{"label": "Add a test", "why": "The fix shipped untested"}]';
 
+test("the ready banner and draft RPC receive the same full text from one worker", async (t) => {
+  const w = await boot();
+  t.after(() => w.dispose());
+  const draft = "Add a test for the retry path.\nKeep the production code as it is.";
+  await w.idle();
+  await until(() => w.world.spawned.length === 1);
+  w.world.workers.worker1.status = "idle";
+  w.world.workers.worker1.output = JSON.stringify([{ label: "Test the retry path", draft }]);
+  await until(async () => (await w.shown()).status === "ready");
+
+  const [suggestion] = (await w.shown()).suggestions;
+  assert.equal(suggestion.draft, draft);
+  const sdk = w.host.harness.inspection.sdk;
+  const before = sdk.calls.length;
+  assert.deepEqual(await w.rpc("followups_expand", { threadId: "t1", id: suggestion.id }), {
+    text: draft, drafted: true, stats: null,
+  });
+  assert.equal(sdk.callsTo("threads.spawn").length, 1);
+  assert.equal(sdk.callsTo("threads.getPluginMetadata").length > 0, true);
+  assert.equal(sdk.calls.length, before + 1, "selection only reads stored metadata");
+});
+
 /**
  * A fake BB. `metadata` seeds what is stored per thread; `prompts` is the user's message history.
  * `world` counts metadata writes and records spawns, stops, archives and deletes.

@@ -60,8 +60,8 @@ it's worth doing, in a short line under it.
 <td width="50%" valign="top">
 
 ### ✍️ A full draft in one click
-Click a follow-up and it becomes a ready-to-send message in the composer. It
-fills an empty composer, or goes below what you've typed. Slow? Cancel it.
+Click a follow-up to insert its prepared message into the composer immediately.
+It fills an empty composer or goes below what you've typed.
 
 </td>
 </tr>
@@ -136,8 +136,8 @@ bb plugin install path:$PWD --yes
 - bb **0.45+** (Plugin SDK 0.6.15+)
 - The repository is private, so the installing machine needs GitHub
   credentials with access to it.
-- A provider BB can run models on. Every suggestion and draft is a short run
-  on it, and spends its tokens.
+- A provider BB can run models on. One model run prepares the suggestions and
+  their full drafts together.
 
 ## Where to find it
 
@@ -159,12 +159,9 @@ sequenceDiagram
     T->>S: goes idle with its answer
     S->>S: switched on, finished, no child threads working?
     S->>W: spawn on the follow-ups model
-    W-->>S: label and reason pairs, as JSON
+    W-->>S: labels, reasons and full drafts, as JSON
     S->>B: stored in thread metadata, realtime signal
-    B->>S: you click a follow-up
-    S->>W: spawn a second worker to write the message
-    W-->>S: the message
-    S-->>B: draft goes into the composer, unsent
+    B->>B: click inserts the prepared draft into the composer
     T->>S: you send a message, or the thread works again
     S->>B: cleared
 ```
@@ -233,9 +230,9 @@ bb followups cleanup --dry-run      # leftover worker threads it would delete
 | `model-clear` | Forget the saved choice and use BB's primary default. |
 | `cleanup [--dry-run]` | Delete leftover worker threads now. |
 | `regenerate <thread-id>` | Draft a thread's follow-ups again now, and print where the time went. Refuses a thread that is off, still running, or waiting on child threads. If a draft is already running, that one is stopped and this waits for its own run. |
-| `draft <thread-id> <suggestion-id>` | Run the draft step for one follow-up, with the same timing breakdown. |
+| `draft <thread-id> <suggestion-id>` | Return the prepared message and timing, or write one for a label-only suggestion. |
 
-`regenerate` and `draft` each spawn a real worker.
+`regenerate` spawns a worker. `draft` only spawns one if the suggestion has no prepared message.
 
 </details>
 
